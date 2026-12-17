@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ai-controller"
+version = "0.1.0"
+description = "Unified Windows Desktop AI Controller MCP server combining Windows-MCP and Freefall safety primitives."
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+    "windows-mcp",
+    "pydantic-settings>=2.14.2",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0.0"]
+
+[project.scripts]
+ai-controller = "ai_controller.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
