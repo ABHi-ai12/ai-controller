@@ -257,7 +257,7 @@ def test_fast_input_unicode_and_idle_timeout() -> None:
     assert inputs[18].ki.wVk == VK_TAB
 
     build_server(dry_run=True)
-    assert wm._control_config.idle_timeout_seconds == 2.0
+    assert wm._control_config.idle_timeout_seconds == 0.5
 
     # Chunking never splits astral surrogate pairs across SendInput batches
     chunks = build_unicode_chunks("😀" * 3 + "A", chunk_chars=2)
@@ -472,3 +472,39 @@ def test_fast_find_and_run_script_flow(tmp_path: Path, monkeypatch: pytest.Monke
             await mcp.call_tool("RunScript", {"steps": [{"op": "wait", "ms": 10}]})
 
     asyncio.run(_run())
+
+
+def test_fast_open_app_switches_first_and_caches_start_menu() -> None:
+    from ai_controller.server import _fast_open_app
+
+    calls: list[tuple[object, ...]] = []
+
+    class _DesktopStub:
+        def __init__(self, switch_ok: bool) -> None:
+            self.switch_ok = switch_ok
+            self.scan_count = 0
+
+        def get_apps_from_start_menu(self) -> dict[str, str]:
+            self.scan_count += 1
+            return {"notepad": "notepad.exe"}
+
+        def switch_app(self, name: str) -> tuple[str, int]:
+            calls.append(("switch", name))
+            return (f"Switched to {name}", 0) if self.switch_ok else ("Not found", 1)
+
+        def app(self, mode: str, name: str) -> str:
+            calls.append(("app", mode, name))
+            return f"Launched {name}"
+
+    d_open = _DesktopStub(switch_ok=True)
+    assert _fast_open_app(d_open, "launch", "WhatsApp") == "Switched to WhatsApp"
+    assert calls == [("switch", "WhatsApp")]
+    # Start menu cache avoids repeated slow PowerShell Get-StartApps scans
+    assert d_open.get_apps_from_start_menu() == {"notepad": "notepad.exe"}
+    assert d_open.get_apps_from_start_menu() == {"notepad": "notepad.exe"}
+    assert d_open.scan_count == 1
+
+    calls.clear()
+    d_closed = _DesktopStub(switch_ok=False)
+    assert _fast_open_app(d_closed, "launch", "Notepad") == "Launched Notepad"
+    assert calls == [("switch", "Notepad"), ("app", "launch", "Notepad")]

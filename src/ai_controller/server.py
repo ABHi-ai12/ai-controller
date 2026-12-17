@@ -123,11 +123,43 @@ class SafetyMiddleware(Middleware):
         return await call_next(context)
 
 
+def _ensure_start_menu_cache(desktop: Any, ttl_s: float = 120.0) -> None:
+    """Cache Windows Start Menu app discovery on Desktop to avoid repeated PowerShell Get-StartApps scans."""
+    orig = getattr(desktop, "get_apps_from_start_menu", None)
+    if not callable(orig) or getattr(desktop, "_ai_controller_apps_cached", False):
+        return
+    cache: dict[str, Any] = {"t": 0.0, "apps": None}
+
+    def _cached_apps() -> dict[str, str]:
+        now = time.monotonic()
+        if cache["apps"] is not None and (now - cache["t"]) < ttl_s:
+            return dict(cache["apps"])
+        apps = orig()
+        cache["apps"] = dict(apps)
+        cache["t"] = now
+        return apps
+
+    try:
+        desktop.get_apps_from_start_menu = _cached_apps
+        desktop._ai_controller_apps_cached = True
+    except Exception:
+        pass
+
+
+def _fast_open_app(desktop: Any, mode: str, name: str, *, force_launch: bool = False) -> str:
+    """Focus already-open windows via switch_app (~60ms) before cold PowerShell launch (~2-20s)."""
+    _ensure_start_menu_cache(desktop)
+    if mode == "launch" and not force_launch and hasattr(desktop, "switch_app"):
+        msg, status = desktop.switch_app(name)
+        if status == 0:
+            return str(msg)
+    return str(desktop.app(mode=mode, name=name))
+
+
 def _execute_instant_on_desktop(desktop: Any, action: InstantAction) -> str:
     """Run a parsed InstantAction on Windows-MCP's Desktop inside the UIA-affine thread."""
     if action.kind == "open":
-        desktop.app(mode="launch", name=action.params["app"])
-        return f"Executed: {action.describe()}"
+        return _fast_open_app(desktop, "launch", action.params["app"])
 
     if action.kind == "scroll":
         desktop.scroll(
@@ -298,7 +330,7 @@ def build_server(
     os.environ.setdefault("WINDOWS_MCP_SKIP_DOC_WORDS", "1")
     _patch_control_policy()
     wm._control_config.idle_timeout_seconds = float(
-        os.getenv("AI_CONTROLLER_IDLE_TIMEOUT", "2.0")
+        os.getenv("AI_CONTROLLER_IDLE_TIMEOUT", "0.5")
     )
     mcp = wm._build_mcp()
     gate = SafetyGate(dry_run=dry_run)
@@ -721,7 +753,12 @@ def build_server(
                 if op == "app":
                     mode = str(step.get("mode", "launch")).strip().lower()
                     name = str(step["name"])
-                    detail = desktop.app(mode=mode, name=name)
+                    detail = _fast_open_app(
+                        desktop,
+                        mode,
+                        name,
+                        force_launch=bool(step.get("force_launch", False)),
+                    )
                     owner.record_step_current()
                     results.append({"step": idx, "op": op, "mode": mode, "name": name, "detail": str(detail)})
 
